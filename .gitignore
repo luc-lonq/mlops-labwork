@@ -15,6 +15,7 @@ dist/
 
 # Data (large files are versioned with DVC from Session 2)
 data/raw/*.csv
+data/processed/
 *.pkl
 *.joblib
 
