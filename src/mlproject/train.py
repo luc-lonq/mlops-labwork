@@ -1,37 +1,42 @@
-"""Command-line training entry point (Session 1).
-
-    python -m mlproject.train            # full dataset (data/raw/credit.csv)
-    python -m mlproject.train --smoke    # tiny sample, a few seconds
-"""
-
-from __future__ import annotations
-
-import argparse
-from pathlib import Path
-
-import joblib
-import yaml
+import hydra
+from omegaconf import DictConfig, OmegaConf
 
 from mlproject.training import fit_and_evaluate
 
+import mlflow
+from mlflow.models import infer_signature
 
-def load_config(path: str = "configs/default.yaml") -> dict:
-    with open(path, encoding="utf-8") as f:
-        return yaml.safe_load(f)
+from mlproject.tracking import data_hash, flatten, git_sha
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--config", default="configs/default.yaml")
-    parser.add_argument("--smoke", action="store_true", help="train on data/sample only")
-    args = parser.parse_args()
+@hydra.main(version_base=None, config_path="../../configs", config_name="default")
+def main(cfg: DictConfig) -> None:
+    config = OmegaConf.to_container(cfg, resolve=True)
 
-    cfg = load_config(args.config)
-    data_path = cfg["data"]["sample_path"] if args.smoke else cfg["data"]["raw_path"]
-    result = fit_and_evaluate(cfg, data_path)
+    mlflow.set_tracking_uri(cfg.mlflow.tracking_uri)
+    mlflow.set_experiment(cfg.mlflow.experiment_name)
 
-    Path("models").mkdir(exist_ok=True)
-    joblib.dump(result.model, "models/model.joblib")
+    with mlflow.start_run():
+        mlflow.log_params(flatten(config))
+        mlflow.set_tags({"git_sha": git_sha(), "data_hash": data_hash(cfg.data.raw_path)})
+
+        result = fit_and_evaluate(config)
+        mlflow.log_metrics(result.metrics)
+
+        mlflow.sklearn.log_model(
+            result.model,
+            artifact_path="model",
+            signature=infer_signature(result.X_train, result.model.predict(result.X_train)),
+            input_example=result.X_train.head(3),
+            registered_model_name=cfg.mlflow.registered_model_name if cfg.mlflow.register else None,
+            # our own pipeline: the custom feature function and sklearn trees are safe to load
+            skops_trusted_types=[
+                "mlproject.features.add_features",
+                "numpy.dtype",
+                "sklearn.tree._tree.Tree",
+            ],
+        )
+
     print({k: round(v, 4) for k, v in result.metrics.items()})
 
 
